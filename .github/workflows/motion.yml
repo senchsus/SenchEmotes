@@ -33,6 +33,30 @@ jobs:
           name: SenchEmotes
           path: SenchEmotes-3D.zip
 
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: SenchEmotes
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libegl1 libgl1-mesa-dri fonts-dejavu-core
+          pip install moderngl==5.12.0 Pillow numpy scipy
+          LIBGL_ALWAYS_SOFTWARE=1 python preview.py 1
+          ffmpeg -loglevel error -i motion/1.mp4 -i SenchEmotes-01.mp4 -filter_complex "[0:v]scale=640:720:force_original_aspect_ratio=decrease,pad=640:720:(ow-iw)/2:(oh-ih)/2,setsar=1[a];[1:v]crop=640:720:0:0[b];[a][b]hstack=inputs=2[v]" -map "[v]" -map 1:a -c:v libx264 -preset veryfast -crf 17 -c:a copy -movflags +faststart Compare-01.mp4
+          test "$(ffprobe -v error -select_streams v -show_entries stream=nb_frames -of csv=p=0 Compare-01.mp4)" = 1999
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare
+          path: Compare-01.mp4
   installer:
     needs: build
     runs-on: windows-latest
@@ -55,8 +79,8 @@ jobs:
             SenchEmotes-3D.zip
             SHA256SUMS.txt
   publish:
-    needs: installer
-    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release 0.2.1')
+    needs: [installer, compare]
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release 0.2.2')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,10 +88,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: compare
       - run: |
           sha256sum -c SHA256SUMS.txt
-          gh api --method POST repos/$GITHUB_REPOSITORY/git/refs -f ref=refs/tags/v0.2.1 -f sha="$GITHUB_SHA"
-          gh release create v0.2.1 SenchEmotes-Setup.exe SenchEmotes-3D.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --title "SenchEmotes 0.2.1" --notes "Закройте игру и выберите папку с vodka.exe. Мастер сохраняет VISE 0.6.2+ или предлагает обновление, устанавливает движок, VI Emotes 1.2 и колесо на B. Для GTA VI 1.0.2.1 и VODKA 0.7.6+. Слоты 1, 2, 8, 9 восстановлены по видео. В игре не проверено. EXE без цифровой подписи."
-          gh release view v0.2.1 --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, .assets[].name'
+          gh api --method POST repos/$GITHUB_REPOSITORY/git/refs -f ref=refs/tags/v0.2.2 -f sha="$GITHUB_SHA"
+          gh release create v0.2.2 Compare-01.mp4 SenchEmotes-Setup.exe SenchEmotes-3D.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --title "SenchEmotes 0.2.2" --notes "Танец 01 — восстановлено перемещение таза и отрыв стоп. Закройте игру и выберите папку с vodka.exe. Мастер сохраняет VISE 0.6.2+ или предлагает обновление, устанавливает движок, VI Emotes 1.2 и колесо на B. Для GTA VI 1.0.2.2 и VODKA 0.7.6+. Слоты 1, 2, 8, 9 восстановлены по видео. В игре не проверено. EXE без цифровой подписи."
+          gh release view v0.2.2 --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, .assets[].name'
         env:
           GH_TOKEN: ${{ github.token }}

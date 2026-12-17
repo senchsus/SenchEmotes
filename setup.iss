@@ -1,6 +1,6 @@
 ﻿[Setup]
 AppName=SenchEmotes
-AppVersion=0.2.1
+AppVersion=0.2.2
 DefaultDirName={autopf}\VODKA
 DisableDirPage=no
 PrivilegesRequired=lowest

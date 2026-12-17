@@ -34,6 +34,20 @@ def clip(i):
         if good.sum()<3: raise ValueError(f'No pose in {i}')
         for k in range(3): p[:,j,k]=np.interp(t,t[good],p[good,j,k])
     p=gaussian_filter1d(p[:,:,:3],1.15,axis=0)
+    if i==1:
+        # Preserve image-space motion discarded by the pelvis-relative 3D model.
+        xy=track['screen']
+        for j in range(33):
+            ok=np.isfinite(xy[:,j,0])
+            for k in range(2):
+                xy[:,j,k]=np.interp(t,t[ok],xy[ok,j,k])
+        xy=gaussian_filter1d(xy,1.25,axis=0)
+        pelvis=xy[:,23:25].mean(1)
+        torso=xy[:,11:13].mean(1)-pelvis
+        scale=.49/np.percentile(np.linalg.norm(torso,axis=1),85)
+        rel=(xy-pelvis[:,None])*scale
+        for k,axis in enumerate([0,2]):
+            p[:,23:33,axis]=.85*rel[:,23:33,k]+.15*p[:,23:33,axis]
     hip=(p[:,23]+p[:,24])/2
     chest=(p[:,11]+p[:,12])/2
     up=chest-hip
@@ -60,6 +74,23 @@ def clip(i):
     struct.pack_into('<fIIII',header,8,fps,n,count,1,0)
     by_hash={key(k):v for k,v in q.items()}
     out=np.zeros((n,3+count*4),dtype='<f4')
+    if i==1:
+        # Match the support foot in screen space, including simultaneous takeoff.
+        soles=xy[:,[27,28,29,30,31,32],1].min(1)*scale
+        lift=np.maximum(0,soles-np.percentile(soles,20))
+        feet=[]
+        def direction(bone):
+            return Rotation.from_quat(q[bone]).as_matrix()[:,:,0]
+        for tag,sign in [('L_',1),('R_',-1)]:
+            ankle=sign*.095*direction('Pelvis')+.435*direction(tag+'Thigh')+.43*direction(tag+'Calf')
+            toe=ankle+.166*direction(tag+'Foot')
+            feet.append(np.minimum(ankle[:,2],toe[:,2]))
+        support=np.min(feet,axis=0)
+        z=gaussian_filter1d(lift-support,1)
+        out[:,2]=z-np.median(z[:12])
+        out[:,0]=(pelvis[:,0]-np.median(pelvis[:12,0]))*scale
+        print('slot1 root range',np.ptp(z),'foot lift',lift.max(),'peak frame',lift.argmax(),'leg excursions',np.ptp(feet,axis=1))
+        assert np.ptp(z)>.035 and np.min(np.ptp(feet,axis=1))>.04
     ids=np.linspace(0,len(p)-1,n).round().astype(int)
     matched=0
     for j in range(count):
