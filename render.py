@@ -24,7 +24,9 @@ def basis(x,up):
     return Rotation.from_matrix(np.stack([a,b,np.cross(a,b)],axis=-1)).as_quat()
 
 def clip(i):
-    p=np.load(f'{i}.npz')['points']
+    track=np.load(f'{i}.npz')
+    p=track['points']
+    fps=float(track['fps'])
     t=np.arange(len(p))
     for j in range(33):
         good=np.isfinite(p[:,j,0]) & (p[:,j,3]>.3)
@@ -53,8 +55,9 @@ def clip(i):
     header=bytearray(raw[:68+32*count])
     assert 20<count<150
     with wave.open(f'scripts/emotes/{i}.wav') as w: length=w.getnframes()/w.getframerate()
-    n=round(length*30)
-    struct.pack_into('<fIIII',header,8,30.,n,count,1,0)
+    n=len(p)
+    assert abs(n/fps-length)<.15
+    struct.pack_into('<fIIII',header,8,fps,n,count,1,0)
     by_hash={key(k):v for k,v in q.items()}
     out=np.zeros((n,3+count*4),dtype='<f4')
     ids=np.linspace(0,len(p)-1,n).round().astype(int)
@@ -73,7 +76,7 @@ def clip(i):
     print(i,n,matched,flush=True)
     return bytes(header)+out.tobytes(),length
 
-s=base.s
+s=base.s.replace('LOCKER EMOTES','SenchEmotes').replace('"VI Emotes"', '"SenchEmotes"')
 entries=[]
 for i in [1,2,8,9]:
     data,length=clip(i)

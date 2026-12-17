@@ -9,17 +9,36 @@ for src in sorted(Path("motion").glob("*.mp4")):
     cap=cv2.VideoCapture(str(src))
     fps=cap.get(cv2.CAP_PROP_FPS)
     frames=[]
+    total=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    rescued=[]
+    retry=mp.solutions.pose.Pose(static_image_mode=True,min_detection_confidence=.12)
     with mp.solutions.pose.Pose(model_complexity=1,min_detection_confidence=.35,min_tracking_confidence=.35) as pose:
         while True:
             ok,frame=cap.read()
             if not ok: break
-            if len(frames)*fps/30>cap.get(cv2.CAP_PROP_POS_FRAMES)-.5: continue
             rgb=cv2.cvtColor(cv2.resize(frame,(480,round(480*frame.shape[0]/frame.shape[1]))),cv2.COLOR_BGR2RGB)
             r=pose.process(rgb)
-            frames.append([[p.x,p.z,-p.y,p.visibility] for p in r.pose_world_landmarks.landmark] if r.pose_world_landmarks else np.full((33,4),np.nan))
+            def points(result):
+                if not result.pose_world_landmarks: return None
+                return np.array([[p.x,p.z,-p.y,p.visibility] for p in result.pose_world_landmarks.landmark])
+            pts=points(r)
+            if pts is None:
+                for k in (2,1,3,0):
+                    test=points(retry.process(np.ascontiguousarray(np.rot90(rgb,k))))
+                    if test is None: continue
+                    for _ in range(k):
+                        test[:,[0,2]]=test[:,[2,0]]*[1,-1]
+                    pts=test
+                    rescued.append(len(frames))
+                    break
+            frames.append(pts if pts is not None else np.full((33,4),np.nan))
+    retry.close()
     cap.release()
     data=np.asarray(frames)
     print(src,len(data),np.isfinite(data[:,0,0]).mean(),flush=True)
-    assert abs(len(data)-{1:1000,2:260,8:912,9:921}[int(src.stem)])<6
+    missing=np.flatnonzero(~np.isfinite(data[:,0,0]))
+    print('coverage',src,len(data),total,fps,'rescued',rescued,'missing',missing.tolist(),flush=True)
+    assert len(data)==total and len(missing)==0
+    if src.stem=='2': assert total==521 and fps==60
     assert np.isfinite(data[:,0,0]).mean()>.65
-    np.savez_compressed(src.stem+'.npz',points=data)
+    np.savez_compressed(src.stem+'.npz',points=data,fps=fps)
