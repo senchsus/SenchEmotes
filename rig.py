@@ -103,6 +103,15 @@ def retarget(q,header,count,key,donor):
             inside=(elbow[:,2]<.06)&(elbow[:,2]>-.58)&(abs(elbow[:,1])<.20)
             u[inside,0]=sign*np.maximum(sign*u[inside,0],(.221-sign*shoulder[inside,0])/.303)
             u=unit(u)
+        # A forearm cannot clear the ribs if its starting point is already inside.
+        # Keep the elbow outside the cylinder, including entries from above.
+        radial=sign*u[:,0]
+        low=(.205-sign*shoulder[:,0])/.303
+        change=radial<low
+        v=unit(u[change,1:])
+        v[np.linalg.norm(v,axis=1)<.5]=[0,-1]
+        u[change,0]=sign*low[change]
+        u[change,1:]=v*np.sqrt(1-low[change,None]**2)
         elbow=shoulder+.303*u
         # Rotate a penetrating forearm towards the front tangent, retaining its length.
         for _ in range(12):
@@ -114,6 +123,19 @@ def retarget(q,header,count,key,donor):
         hit=clearance(elbow,elbow+.39*f)<.19
         f[hit,:2]=elbow[hit,:2]
         f=unit(f)
+        # Enforce a tangent half-space along the entire wrist and hand path.
+        normal=unit(elbow[:,:2])
+        along=(normal*f[:,:2]).sum(1)
+        radius=np.linalg.norm(elbow[:,:2],axis=1)
+        limit=np.clip((.19-radius)/.41,-1,0)
+        fix=along<limit
+        tangent=f.copy()
+        tangent[:,:2]-=normal*along[:,None]
+        tangent=unit(tangent)
+        tangent[np.linalg.norm(tangent,axis=1)<.5]=[0,0,-1]
+        corrected=tangent*np.sqrt(1-limit[:,None]**2)
+        corrected[:,:2]+=limit[:,None]*normal
+        f[fix]=corrected[fix]
         u=chest.apply(u)
         f=chest.apply(f)
         upper,fore=hinge(u,f,chest.apply([0,0,1]))
@@ -145,7 +167,7 @@ def retarget(q,header,count,key,donor):
         actual_wrist=actual_elbow+.265*chest.inv().apply(fore.apply([1,0,0]))
         after=clearance(actual_elbow,actual_wrist)
         print('torso check',tag,'before',int((before<.18).sum()),'after',int((after<.18).sum()),flush=True)
-        assert (after<.18).sum() <= (before<.18).sum()+2
+        assert np.all(after>=.18)
     for name in result:
         if name.startswith(('L_','R_')):
             j=index[key(name)]
