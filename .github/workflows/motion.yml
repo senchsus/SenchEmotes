@@ -29,3 +29,41 @@ jobs:
         with:
           name: SenchEmotes
           path: SenchEmotes-3D.zip
+
+  installer:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: SenchEmotes
+      - run: ./package.ps1
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            SenchEmotes-Setup.exe
+            SenchEmotes-3D.zip
+            SHA256SUMS.txt
+  publish:
+    needs: installer
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release 0.2.0')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create v0.2.0 SenchEmotes-Setup.exe SenchEmotes-3D.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "SenchEmotes 0.2.0" --notes "Закройте игру и выберите папку с vodka.exe. Мастер устанавливает VISE, VI Emotes 1.2 и колесо на B. Для GTA VI 1.0.2.1 и VODKA 0.7.6+. Слоты 1, 2, 8, 9 восстановлены по видео. В игре не проверено. EXE без цифровой подписи."
+          gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, .assets[].name'
+        env:
+          GH_TOKEN: ${{ github.token }}
