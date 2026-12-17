@@ -14,6 +14,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install mediapipe==0.10.21 numpy==1.26.4 opencv-contrib-python==4.11.0.86 scipy==1.15.3
+      - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - run: python capture.py
       - uses: actions/upload-artifact@v4
         with:
