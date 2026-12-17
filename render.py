@@ -77,7 +77,7 @@ def clip(i):
     assert abs(n/fps-length)<.15
     struct.pack_into('<fIIII',header,8,fps,n,count,1,0)
     from rig import retarget
-    by_hash=retarget(q,header,count,key,raw)
+    rotations,neutral=retarget(q,base.z)
     out=np.zeros((n,3+count*4),dtype='<f4')
     if i in (1,2,8,9):
         # Match the support foot in screen space, including simultaneous takeoff.
@@ -115,43 +115,48 @@ def clip(i):
         assert np.ptp(z)>.01 and np.min(np.ptp(feet,axis=1))>.01
         if i==2: assert np.sum(np.argmin(contacts,axis=0)>=2)>30
     out[:,:2]*=-1  # camera XY -> RAGE XY
-    ids=np.linspace(0,len(p)-1,n).round().astype(int)
-    matched=0
-    for j in range(count):
-        h,_,parent=struct.unpack_from('<IIi',header,68+j*32)
-        dest=out[:,3+j*4:7+j*4]
-        if h in by_hash:
-            dest[:]=by_hash[h][ids]
-            matched+=1
-        elif 0<=parent<j: dest[:]=out[:,3+parent*4:7+parent*4]
-        else: dest[:,3]=1
-        dots=np.sum(dest[1:]*dest[:-1],axis=1)
-        dest[1:]*=np.cumprod(np.where(dots<0,-1,1))[:,None]
-    assert matched>=24 and np.isfinite(out).all(),matched
-    def read_rot(name):
-        j=next(j for j in range(count) if struct.unpack_from('<I',header,68+j*32)[0]==key(name))
-        return Rotation.from_quat(out[:,3+j*4:7+j*4])
-    neck=['Spine6','Neck0','Neck2','Head']
-    worst=max(np.rad2deg((read_rot(a).inv()*read_rot(b)).magnitude()).max() for a,b in zip(neck,neck[1:]))
-    tilt=np.rad2deg((read_rot('Spine6').inv()*read_rot('Head')).magnitude()).max()
-    print('rig check',i,n,matched,'neck joint',worst,'head vs chest',tilt,flush=True)
-    assert worst<8 and tilt<21 and np.allclose(np.linalg.norm(out[:,3:].reshape(-1,4),axis=1),1,atol=.0001)
-    return bytes(header)+out.tobytes(),length
+    import rdr_skel as S
+    import vian_writer as V
+    # Export local rotations through the same FK and VIAN writer as VI Emotes.
+    local={}
+    for j,(name,_,_) in enumerate(V.BONES):
+        parent=V.entry_parent(name)
+        rot=rotations[name[5:]]
+        if parent>=0:
+            rot=rotations[V.BONES[parent][0][5:]].inv()*rot
+        a=rot.as_quat()
+        a[1:]*=np.cumprod(np.where((a[1:]*a[:-1]).sum(1)<0,-1.,1.))[:,None]
+        local[name]=a
+    frames=[(S.world({k:v[j] for k,v in local.items()},V.PARENTS),out[j,:3]) for j in range(n)]
+    dest=Path(f'sench{i}.vian')
+    V.FPS=float(fps)
+    V.write_vian(dest,frames,0)
+    data=dest.read_bytes()
+    assert data[32:68+32*count]==raw[32:68+32*count]
+    poses=np.frombuffer(data,'<f4',offset=68+32*count).reshape(n,-1)[:,3:].reshape(n,count,4)
+    assert np.isfinite(poses).all() and np.allclose(np.linalg.norm(poses,axis=2),1,atol=.0001)
+    for j,(name,_,_) in enumerate(V.BONES):
+        dots=np.abs(np.sum(rotations[name[5:]].as_quat()*poses[:,j],axis=1))
+        assert dots.min()>.99999,name
+    print('VI Emotes FK verified',i,n,count,flush=True)
+    return data,length
 
-s=base.s.replace('LOCKER EMOTES','SenchEmotes').replace('"VI Emotes"', '"SenchEmotes"')
+s=base.s
 entries=[]
 for i in [1,2,8,9]:
     data,length=clip(i)
-    name=f'sench{i}'
-    Path(name+'.vian').write_bytes(data)
-    entries.append(f'    if i == {i} then entry = {{id="{name}", label="Motion {i}", kind="rdr", pose="{name}", loop=true, intro_s=0, loop_s={length:.6f}, loop_wav="emotes/{i}.wav", walk=false, party=false}} end')
-s=s.replace('table.insert(selected, entry)', '\n'.join(entries)+'\n        table.insert(selected, entry)')
-assert s.count('label="Motion ')==4
+    entries.append(f'{{id="sench{i}",label="Motion {i}",intro_s=0,loop_s={length:.8f},loops=true,move=false,loop_wav=true}}')
+rows=[entries[0],entries[1]]+['native["'+k+'"]' for k in ['takethel','fresh','billybounce','getgriddy','jabbaswitchway']]+entries[2:]
+lookup='local native = {}\nfor _, e in ipairs(RDR) do native[e.id] = e end\n'
+lookup+='local selected = {'+', '.join(rows)+'}\n'
+s=s.replace('for i, e in ipairs(RDR) do',lookup+'for i, e in ipairs(selected) do')
+assert s.count('label="Motion ')==4 and 'ipairs(selected)' in s
+assert s.split('local function do_play(',1)[1]==base.original.split('local function do_play(',1)[1]
 with zipfile.ZipFile("SenchEmotes-3D.zip","w",zipfile.ZIP_DEFLATED) as out:
     out.writestr(base.name,s)
     out.write('VI-Emotes-LICENSE.txt')
     for i in [1,2,8,9]:
-        out.write(f'scripts/emotes/{i}.wav')
+        out.write(f'scripts/emotes/{i}.wav',f'scripts/vi_emotes/rdr/sench{i}/loop.wav')
         out.write(f'sench{i}.vian',f'scripts/vi_emotes/poses/sench{i}.vian')
 with zipfile.ZipFile("SenchEmotes-3D.zip") as out:
     assert out.testzip() is None

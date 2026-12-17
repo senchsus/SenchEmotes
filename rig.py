@@ -1,9 +1,12 @@
-"""VIAN v3 with native limb axes and bind-relative torso. Source X is the dancer's left."""
+"""Recover local joints from video using the original VI Emotes skeleton."""
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 from scipy.ndimage import gaussian_filter1d
-import struct
-
+from scipy.spatial import cKDTree
+import struct, functools
+import rdr_skel as S
+import vian_writer as V
+from pathlib import Path
 def bounded(r, degrees):
     v=r.as_rotvec()
     a=np.linalg.norm(v,axis=1,keepdims=True)
@@ -29,14 +32,56 @@ def aim(parent,neutral,direction,limit):
     v=cross*(np.minimum(angle,np.deg2rad(limit))/np.maximum(sine,1e-7))[:,None]
     return parent*R.from_rotvec(gaussian_filter1d(v,.85,axis=0))
 
-def retarget(q,header,count,key,donor):
-    def axis(k): return R.from_quat(q[k]).as_matrix()[:,:,0]
-    # Source character faces camera (-Y), anatomical right is -X.
-    struct.pack_into('<9f',header,32,1,0,0,0,1,0,0,0,1)
-    for j in range(count):
-        off=68+j*32+16
-        flags=struct.unpack_from('<I',header,off)[0]
-        struct.pack_into('<I',header,off,flags & ~3)
+
+def unit(x):
+    return x/np.maximum(np.linalg.norm(x,axis=1,keepdims=True),1e-8)
+
+def direction(r):
+    return r.apply([1.,0.,0.])
+
+@functools.lru_cache(maxsize=1)
+def calibrate(z):
+    samples=[]
+    for name in z.namelist():
+        if not name.startswith("scripts/vi_emotes/poses/") or not name.endswith(".vian"): continue
+        data=z.read(name)
+        ver,rate,n,b=struct.unpack_from("<IfII",data,4)
+        if ver!=3 or b!=len(V.BONES) or n<3: continue
+        if any(struct.unpack_from('<I',data,68+32*j)[0]!=V.joaat(bone) for j,(bone,_,_) in enumerate(V.BONES)): continue
+        samples.append(np.frombuffer(data,'<f4',offset=68+b*32).reshape(n,-1)[::3,3:].reshape(-1,b,4))
+    a=np.concatenate(samples)
+    a=a[np.all(np.isfinite(a),axis=(1,2)) & (np.linalg.norm(a,axis=2).min(1)>.9)]
+    w={name[5:]:R.from_quat(a[:,j]) for j,(name,_,_) in enumerate(V.BONES)}
+    up=unit(sum(direction(w['Spine'+str(j)]) for j in range(7)))
+    side=direction(w['R_Clavicle'])-direction(w['L_Clavicle'])
+    forward=unit(np.cross(up,side))
+    frame=R.from_matrix(np.stack([np.cross(forward,up),forward,up],axis=2))
+    basis={k:(frame.inv()*r).mean() for k,r in w.items()}
+    hip=w['Pelvis']*basis['Pelvis'].inv()
+    print('native reference',len(samples),'clips',len(a),'poses',flush=True)
+    assert len(samples)>=5
+    return w,basis,frame,hip
+
+def path(ref,target,upper,lower):
+    # Find a continuous path in the space of joint angles. No audio or
+    # timing from a reference animation is transferred.
+    dist,ix=cKDTree(ref).query(target,k=24)
+    qa=upper.as_quat()[ix]
+    qb=lower.as_quat()[ix]
+    cost=dist[0]**2
+    back=[]
+    for j in range(1,len(target)):
+        step=cost[:,None]+.75*(1-abs(qa[j-1]@qa[j].T))+.55*(1-abs(qb[j-1]@qb[j].T))
+        back.append(step.argmin(0))
+        cost=dist[j]**2+step.min(0)
+    seq=[cost.argmin()]
+    for row in reversed(back): seq.append(row[seq[-1]])
+    return ix[np.arange(len(ix)),seq[::-1]]
+
+def retarget(q,z):
+    w,neutral,frame,hip=calibrate(z)
+    turn=R.from_quat([0,0,1,0])
+    def axis(k): return direction(R.from_quat(q[k]))
     pelvis=smooth(R.from_quat(q['Pelvis']),16)
     spine=aim(pelvis,[0,0,1],axis('Spine_Root'),38)
     # Spine_Root columns are up, back and lateral; derive yaw from clavicles.
@@ -53,128 +98,57 @@ def retarget(q,header,count,key,donor):
     gaze=gaussian_filter1d(gaze,3,axis=0)*.65
     for name,f in [('Neck0',.32),('Neck2',.64),('Head',1.)]:
         result[name]=chest*R.from_rotvec(gaze*f)
-    # Use the VI Emotes v3 +X child convention only for limb chains.
-    # Preserve the donor's wrist, finger and toe offsets, including left/right roll.
-    def unit(v):
-        return v/np.maximum(np.linalg.norm(v,axis=1,keepdims=True),1e-8)
-    def hinge(a,b,normal,knee=False):
-        z=np.cross(a,b)
-        if knee:
-            z[np.sum(z*normal,axis=1)<0]*=-1
-            z+=.12*normal
-        weak=np.linalg.norm(z,axis=1)<.08
-        ok=np.flatnonzero(~weak)
-        if len(ok):
-            for col in range(3):
-                z[weak,col]=np.interp(np.flatnonzero(weak),ok,z[ok,col])
-        else:
-            z=normal.copy()
-        z=gaussian_filter1d(z,1,axis=0)
-        def frame(x):
-            y=unit(np.cross(z,x))
-            bad=np.linalg.norm(y,axis=1)<.9
-            y[bad]=unit(np.cross(np.eye(3)[np.argmin(abs(x[bad]),axis=1)],x[bad]))
-            return R.from_matrix(np.stack([x,y,np.cross(x,y)],axis=2))
-        return frame(a),frame(b)
-    rows=[struct.unpack_from('<IIiiI3f',header,68+j*32) for j in range(count)]
-    index={row[0]:j for j,row in enumerate(rows)}
-    ref=np.frombuffer(donor,dtype='<f4',offset=68+32*count).reshape(-1,3+4*count)
-    def original(name):
-        j=index[key(name)]
-        return R.from_quat(ref[:,3+4*j:7+4*j])
-    def local(a,b):
-        return (original(a).inv()*original(b)).mean()
-    for tag,sign in [('L_',1),('R_',-1)]:
-        arm=[sign,0,0]
-        clav=aim(chest,arm,axis(tag+'Clavicle'),10)
-        shoulder=chest.inv().apply(clav.apply(arm))*.21
-        u=chest.inv().apply(axis(tag+'UpperArm'))
-        f=chest.inv().apply(axis(tag+'Forearm'))
-        # Elliptical chest envelope expanded by the forearm radius.
-        def clearance(a,b):
-            d=b-a
-            t=np.clip(-np.sum(a[:,:2]*d[:,:2],1)/np.maximum(np.sum(d[:,:2]**2,1),1e-8),0,1)
-            p=a+t[:,None]*d
-            return np.where((p[:,2]<.025)&(p[:,2]>-.58),np.linalg.norm(p[:,:2],axis=1),1.)
-        before=clearance(shoulder+.303*u,shoulder+.303*u+.265*f)
-        # Keep the elbow outside the ribcage; allow a crossing arm in front.
-        for _ in range(6):
-            elbow=shoulder+.303*u
-            inside=(elbow[:,2]<.06)&(elbow[:,2]>-.58)&(abs(elbow[:,1])<.20)
-            u[inside,0]=sign*np.maximum(sign*u[inside,0],(.221-sign*shoulder[inside,0])/.303)
-            u=unit(u)
-        # A forearm cannot clear the ribs if its starting point is already inside.
-        # Keep the elbow outside the cylinder, including entries from above.
-        radial=sign*u[:,0]
-        low=(.205-sign*shoulder[:,0])/.303
-        change=radial<low
-        v=unit(u[change,1:])
-        v[np.linalg.norm(v,axis=1)<.5]=[0,-1]
-        u[change,0]=sign*low[change]
-        u[change,1:]=v*np.sqrt(1-low[change,None]**2)
-        elbow=shoulder+.303*u
-        # Rotate a penetrating forearm towards the front tangent, retaining its length.
-        for _ in range(12):
-            hit=clearance(elbow,elbow+.39*f)<.197
-            if not hit.any(): break
-            f[hit,1]-=.18
-            f[hit,0]+=.10*sign
-            f=unit(f)
-        hit=clearance(elbow,elbow+.39*f)<.19
-        f[hit,:2]=elbow[hit,:2]
-        f=unit(f)
-        # Enforce a tangent half-space along the entire wrist and hand path.
-        normal=unit(elbow[:,:2])
-        along=(normal*f[:,:2]).sum(1)
-        radius=np.linalg.norm(elbow[:,:2],axis=1)
-        limit=np.clip((.19-radius)/.41,-1,0)
-        fix=along<limit
-        tangent=f.copy()
-        tangent[:,:2]-=normal*along[:,None]
-        tangent=unit(tangent)
-        tangent[np.linalg.norm(tangent,axis=1)<.5]=[0,0,-1]
-        corrected=tangent*np.sqrt(1-limit[:,None]**2)
-        corrected[:,:2]+=limit[:,None]*normal
-        f[fix]=corrected[fix]
-        u=chest.apply(u)
-        f=chest.apply(f)
-        upper,fore=hinge(u,f,chest.apply([0,0,1]))
-        fore=fore*R.from_rotvec([sign*np.deg2rad(7.8),0,0])
-        hand=fore*local(tag+'Forearm',tag+'Hand')
-        # Limit inward thigh swing near the pelvis while retaining crossed steps.
-        thighdir=pelvis.inv().apply(axis(tag+'Thigh'))
-        thighdir[:,0]=sign*np.maximum(-.18,sign*thighdir[:,0])
-        thighdir=pelvis.apply(unit(thighdir))
-        calfdir=axis(tag+'Calf')
-        thigh,calf=hinge(thighdir,calfdir,pelvis.apply([1,0,0]),knee=True)
-        # Match the native knee hinge sign and roll from the reference clip.
-        kneeref=original(tag+'Thigh').inv()*original(tag+'Calf')
-        bend=kneeref.apply([1,0,0])
-        roll=np.arctan2(np.median(bend[:,2]),np.median(bend[:,1]))
-        thigh=thigh*R.from_rotvec([roll,0,0])
-        calf=calf*R.from_rotvec([roll,0,0])
-        foot=aim(calf*local(tag+'Calf',tag+'Foot'),[1,0,0],axis(tag+'Foot'),38)
-        toe=foot*local(tag+'Foot',tag+'Toe0')
-        c=clav*R.from_rotvec([0,0,np.pi if sign<0 else 0])
-        for k,r in [('Clavicle',c),('UpperArm',upper),('Forearm',fore),('Hand',hand),('Thigh',thigh),('Calf',calf),('Foot',foot),('Toe0',toe)]:
-            result[tag+k]=r
-        for finger in range(5):
-            for joint in range(4):
-                name=tag+'Finger'+str(finger)+str(joint)
-                if key(name) in index:
-                    result[name]=hand*local(tag+'Hand',name)
-        actual_elbow=shoulder+.303*chest.inv().apply(upper.apply([1,0,0]))
-        actual_wrist=actual_elbow+.265*chest.inv().apply(fore.apply([1,0,0]))
-        after=clearance(actual_elbow,actual_wrist)
-        print('torso check',tag,'before',int((before<.18).sum()),'after',int((after<.18).sum()),flush=True)
-        assert np.all(after>=.18)
-    for name in result:
-        if name.startswith(('L_','R_')):
-            j=index[key(name)]
-            struct.pack_into('<I3f',header,68+j*32+16,3,1.,0.,0.)
-    # Store canonical RAGE coordinates, never a reversed body basis. The
-    # native live-facing correction can otherwise undo the header rotation.
-    turn=R.from_quat([0,0,1,0])
-    for name,r in result.items():
-        result[name]=turn*r if name.startswith(('L_','R_')) else turn*r*turn.inv()
-    return {key(k):v.as_quat() for k,v in result.items()}
+
+    body={name:turn*r*turn.inv() for name,r in result.items()}
+    result={name:r*neutral[name] for name,r in body.items()}
+    for tag,sign in [('L_',-1),('R_',1)]:
+        for is_arm in (True,False):
+            a,b,c=('UpperArm','Forearm','Hand') if is_arm else ('Thigh','Calf','Foot')
+            a,b,c=[tag+k for k in (a,b,c)]
+            reference=frame if is_arm else hip
+            base=body['Spine6' if is_arm else 'Pelvis']
+            ra=reference.inv()*w[a]
+            rb=w[a].inv()*w[b]
+            rc=w[b].inv()*w[c]
+            x=base.inv().apply(turn.apply(axis(a)))
+            y=base.inv().apply(turn.apply(axis(b)))
+            tip=base.inv().apply(turn.apply(axis(c)))
+            if is_arm:
+                # Keep the elbow outside the ribcage, and folded wrists in front.
+                x[:,0]=sign*np.maximum(sign*x[:,0],-.035)
+                x=unit(x)
+                for _ in range(8):
+                    e=np.array([.205*sign,0,0])+.303*x
+                    t=np.clip(-(e[:,:2]*y[:,:2]).sum(1)/np.maximum((y[:,:2]**2).sum(1),1e-6),0,.365)
+                    p=e+y*t[:,None]
+                    hit=(np.linalg.norm(p[:,:2],axis=1)<.20)&(p[:,2]<.04)&(p[:,2]>-.55)
+                    y[hit,1]+=.22
+                    y[hit,0]+=.09*sign
+                    y=unit(y)
+            else:
+                x[:,0]=sign*np.maximum(sign*x[:,0],-.16)
+                x=unit(x)
+            ref=np.column_stack((direction(ra),direction(ra*rb),.3*direction(ra*rb*rc)))
+            target=np.column_stack((x,y,.3*tip))
+            ix=path(ref,target,ra,rb)
+            # Swing the entire limb toward the tracked target, keeping native
+            # roll and local hinge axes from the matched RAGE poses.
+            first=smooth(aim(ra[ix],[1,0,0],x,32),14)
+            second=smooth(rb[ix],13)
+            end=smooth(rc[ix],10)
+            result[a]=base*first
+            result[b]=result[a]*second
+            result[c]=result[b]*end
+            if is_arm:
+                k=tag+'Clavicle'
+                result[k]=base*smooth((reference.inv()*w[k])[ix],6)
+                for name in w:
+                    if name.startswith(tag+'Finger'):
+                        result[name]=result[c]*(w[c].inv()*w[name]).mean()
+            else:
+                k=tag+'Toe0'
+                result[k]=result[c]*(w[c].inv()*w[k]).mean()
+            err=np.rad2deg(np.arccos(np.clip((direction(first)*x).sum(1),-1,1)))
+            print(a,'median angle error',round(np.median(err),2),'p95',round(np.percentile(err,95),2),flush=True)
+            assert np.isfinite(err).all() and np.median(err)<30
+    return result,neutral

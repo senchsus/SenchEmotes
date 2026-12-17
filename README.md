@@ -1,7 +1,7 @@
-# SenchEmotes
+# SenchEmotes 0.3.0
 
-[Сборки GitHub Actions](https://github.com/senchsus/SenchEmotes/actions/workflows/motion.yml) → успешный запуск → Artifacts → SenchEmotes. Распакуйте внешний архив. Для установки нужен полный [VI Emotes v1.2](https://github.com/skicarver522/VI-Emotes/releases/tag/v1.2) с VISE для GTA VI 1.0.2.1. Сохраните исходный scripts/vi_emotes.luau и распакуйте SenchEmotes-3D.zip поверх VI Emotes. Скрипт sench_emotes.luau из раннего прототипа одновременно не ставьте.
+[Мастер установки и сравнения](https://github.com/senchsus/SenchEmotes/releases/tag/v0.3.0). Закройте игру и выберите папку с vodka.exe. Для GTA VI 1.0.2.1, VODKA 0.7.6+ и VISE 0.6.2+. Удерживайте B.
 
-Удерживайте B при стандартных настройках. Слоты 3–7 используют клипы и звук VI Emotes (Take the L, Fresh, Billy Bounce, Get Griddy, Jabba Switchway). В слотах 1, 2, 8, 9 движения восстановлены по одному ракурсу через MediaPipe Pose. Музыка из видео. Повороты костей приблизительные, перемещение таза и пальцы отдельно не отслеживаются. Возможны скольжение стоп и ошибки при переворотах. На персонажах в игре не проверено.
+01, 02, 08 и 09 — собственные анимации по видео. Повороты суставов подобраны по примерам из каталога, с исходным таймингом и звуком. Возможны ошибки распознавания, особенно когда конечности перекрывают друг друга. 03–07 — готовые анимации. Сравнения показывают манекен. Проверка на игровых персонажах требуется отдельно.
 
-capture.py создаёт массивы точек суставов, render.py собирает VIAN и заменяет аудиослоты в промежуточной сборке make_3d.py. Старый INSTALL-3D.md относится только к промежуточной версии.
+Использованы [VI Emotes v1.2](https://github.com/skicarver522/VI-Emotes/tree/v1.2) и [лицензия MIT](VI-Emotes-LICENSE.txt). rdr_skel.py и функции записи из converter/rdr_to_vian.py взяты из этой версии. Входные данные вместо YCD создаёт rig.py. В сценарии меняются каталог и колесо, функция do_play и плагин остаются оригинальными. Сборка через Motion в GitHub Actions.

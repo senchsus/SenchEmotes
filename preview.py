@@ -6,7 +6,7 @@ from PIL import Image,ImageDraw,ImageFont
 i=int(sys.argv[1])
 z=zipfile.ZipFile("SenchEmotes-3D.zip")
 raw=z.read(f"scripts/vi_emotes/poses/sench{i}.vian")
-open("track.wav","wb").write(z.read(f"scripts/emotes/{i}.wav"))
+open("track.wav","wb").write(z.read(f"scripts/vi_emotes/rdr/sench{i}/loop.wav"))
 ver,fps,n,b=struct.unpack_from("<IfII",raw,4)
 assert raw[:4]==b'VIAN' and ver==3 and fps==60
 keys={struct.unpack_from("<I",raw,68+32*j)[0]:j for j in range(b)}
@@ -47,20 +47,23 @@ def ball(p,r,c):
     add(p,np.tile([0,0,r],(n,1)),r,c)
 root=frames[:,:3].copy()
 if struct.unpack_from('<f',raw,32)[0]>0: root[:,:2]*=-1
-up=axis('Spine_Root')
+up=sum(axis('Spine'+str(j)) for j in range(7))/7
+up/=np.maximum(np.linalg.norm(up,axis=1,keepdims=True),1e-6)
+lateral=axis('L_Clavicle')-axis('R_Clavicle')
+lateral/=np.maximum(np.linalg.norm(lateral,axis=1,keepdims=True),1e-6)
 shoulder=root+.49*up
 neck=axis('Neck0')
 head=shoulder+neck*.21
-add(root,axis('Pelvis')*.16,.115,dark)
+add(root,lateral*.16,.115,dark)
 limb(root,shoulder,.118,dark)
 add(root+.36*up,axis('Spine6')*.196,.159,white)
 limb(shoulder,head,.066,dark)
-add(head,axis('Head',2)*.137,.109,white)
-face=head-axis('Head',1)*.067
-add(face,axis('Head')*.11,.069,dark)
-add(face-axis('Head',1)*.06,axis('Head')*.073,.012,blue)
+add(head,neck*.137,.109,white)
+face=head-np.cross(neck,lateral)*.067
+add(face,lateral*.11,.069,dark)
+add(face-np.cross(neck,lateral)*.06,lateral*.073,.012,blue)
 for side,sign,tint in [('L_',1,blue),('R_',-1,gold)]:
-    for start,chain in [(root+sign*.095*axis('Pelvis'),[('Thigh',.435,.092),('Calf',.43,.072),('Foot',.166,.063)]),
+    for start,chain in [(root+sign*.095*lateral,[('Thigh',.435,.092),('Calf',.43,.072),('Foot',.166,.063)]),
                         (shoulder+.21*axis(side+'Clavicle'),[('UpperArm',.303,.063),('Forearm',.265,.057),('Hand',.14,.049)])]:
         for j,(bone,length,r) in enumerate(chain):
             end=start+length*axis(side+bone)
