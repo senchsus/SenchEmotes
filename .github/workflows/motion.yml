@@ -1,0 +1,30 @@
+name: Motion
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install mediapipe==0.10.21 numpy==1.26.4 opencv-contrib-python==4.11.0.86 scipy==1.15.3
+      - run: python capture.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skeletons
+          path: '*.npz'
+      - if: hashFiles('render.py') != ''
+        run: |
+          curl -fLsS --retry 3 https://github.com/skicarver522/VI-Emotes/releases/download/v1.2/VI-Emotes-v1.2.zip -o base.zip
+          python render.py base.zip
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('SenchEmotes-3D.zip') != ''
+        with:
+          name: SenchEmotes
+          path: SenchEmotes-3D.zip
