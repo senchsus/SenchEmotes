@@ -5,7 +5,7 @@ from pathlib import Path
 for src in sorted(Path("motion").glob("*.mp4")):
     raw=src.read_bytes()
     assert hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest()==expected[str(int(src.stem)-1)]
-    subprocess.run(['ffmpeg','-v','error','-xerror','-y','-i',str(src),'-vn','-ar','44100','-ac','2',f'scripts/emotes/{src.stem}.wav'],check=True)
+    subprocess.run(['ffmpeg','-v','error','-xerror','-y','-i',str(src),'-vn','-af','apad','-t',str({1:1999,2:521,8:1824,9:1842}[int(src.stem)]/60),'-ar','44100','-ac','2',f'scripts/emotes/{src.stem}.wav'],check=True)
     cap=cv2.VideoCapture(str(src))
     fps=cap.get(cv2.CAP_PROP_FPS)
     frames=[]
