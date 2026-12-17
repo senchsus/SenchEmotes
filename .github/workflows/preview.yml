@@ -1,0 +1,52 @@
+name: Preview
+on:
+  push:
+    paths: ['preview.py', '.github/workflows/preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1,2,8,9]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          gh release download v0.2.1 -p SenchEmotes-3D.zip -p SHA256SUMS.txt
+          grep SenchEmotes-3D.zip SHA256SUMS.txt | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libegl1 libgl1-mesa-dri fonts-dejavu-core
+          pip install moderngl==5.12.0 Pillow numpy scipy
+          python preview.py ${{ matrix.slot }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBGL_ALWAYS_SOFTWARE: '1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-${{ matrix.slot }}
+          path: |
+            *.mp4
+            *.jpg
+  publish:
+    needs: render
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: preview-*
+          merge-multiple: true
+      - run: |
+          gh release upload v0.2.1 *.mp4 --repo "$GITHUB_REPOSITORY"
+          gh release view v0.2.1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+        env:
+          GH_TOKEN: ${{ github.token }}

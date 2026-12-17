@@ -1,5 +1,8 @@
 name: Motion
-on: [push, workflow_dispatch]
+on:
+  push:
+    paths-ignore: ['preview.py', '.github/workflows/preview.yml', '.github/workflows/motion.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
