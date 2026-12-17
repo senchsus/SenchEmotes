@@ -77,7 +77,7 @@ def clip(i):
     assert abs(n/fps-length)<.15
     struct.pack_into('<fIIII',header,8,fps,n,count,1,0)
     from rig import retarget
-    by_hash=retarget(q,header,count,key)
+    by_hash=retarget(q,header,count,key,raw)
     out=np.zeros((n,3+count*4),dtype='<f4')
     if i in (1,2,8,9):
         # Match the support foot in screen space, including simultaneous takeoff.
