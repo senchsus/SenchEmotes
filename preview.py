@@ -23,7 +23,14 @@ def key(name):
 
 def axis(name,k=0):
     j=keys[key(name)]
-    return Rotation.from_quat(frames[:,3+4*j:7+4*j]).as_matrix()[:,:,k]
+    rot=Rotation.from_quat(frames[:,3+4*j:7+4*j])
+    mode=struct.unpack_from('<I',raw,68+j*32+16)[0]&3
+    if mode==0 and k==0:
+        if name.startswith(('Spine','Neck')): return rot.apply([0,0,1])
+        if name.endswith(('Thigh','Calf')): return rot.apply([0,0,-1])
+        if name.endswith('Foot'): return rot.apply([0,-1,0])
+        if name.startswith('R_'): return rot.apply([-1,0,0])
+    return rot.as_matrix()[:,:,k]
 white=[.81,.89,.97]; dark=[.12,.19,.29]; blue=[.12,.76,.98]; gold=[1,.47,.18]
 parts=[]
 def add(p,v,r,c,width=None):

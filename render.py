@@ -76,7 +76,8 @@ def clip(i):
     n=len(p)
     assert abs(n/fps-length)<.15
     struct.pack_into('<fIIII',header,8,fps,n,count,1,0)
-    by_hash={key(k):v for k,v in q.items()}
+    from rig import retarget
+    by_hash=retarget(q,header,count,key)
     out=np.zeros((n,3+count*4),dtype='<f4')
     if i in (1,2,8,9):
         # Match the support foot in screen space, including simultaneous takeoff.
@@ -126,7 +127,14 @@ def clip(i):
         dots=np.sum(dest[1:]*dest[:-1],axis=1)
         dest[1:]*=np.cumprod(np.where(dots<0,-1,1))[:,None]
     assert matched>=24 and np.isfinite(out).all(),matched
-    print(i,n,matched,flush=True)
+    def read_rot(name):
+        j=next(j for j in range(count) if struct.unpack_from('<I',header,68+j*32)[0]==key(name))
+        return Rotation.from_quat(out[:,3+j*4:7+j*4])
+    neck=['Spine6','Neck0','Neck2','Head']
+    worst=max(np.rad2deg((read_rot(a).inv()*read_rot(b)).magnitude()).max() for a,b in zip(neck,neck[1:]))
+    tilt=np.rad2deg((read_rot('Spine6').inv()*read_rot('Head')).magnitude()).max()
+    print('rig check',i,n,matched,'neck joint',worst,'head vs chest',tilt,flush=True)
+    assert worst<8 and tilt<21 and np.allclose(np.linalg.norm(out[:,3:].reshape(-1,4),axis=1),1,atol=.0001)
     return bytes(header)+out.tobytes(),length
 
 s=base.s.replace('LOCKER EMOTES','SenchEmotes').replace('"VI Emotes"', '"SenchEmotes"')
