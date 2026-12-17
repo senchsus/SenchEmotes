@@ -32,7 +32,7 @@ def aim(parent,neutral,direction,limit):
 def retarget(q,header,count,key,donor):
     def axis(k): return R.from_quat(q[k]).as_matrix()[:,:,0]
     # Source character faces camera (-Y), anatomical right is -X.
-    struct.pack_into('<9f',header,32,-1,0,0,0,-1,0,0,0,1)
+    struct.pack_into('<9f',header,32,1,0,0,0,1,0,0,0,1)
     for j in range(count):
         off=68+j*32+16
         flags=struct.unpack_from('<I',header,off)[0]
@@ -172,4 +172,9 @@ def retarget(q,header,count,key,donor):
         if name.startswith(('L_','R_')):
             j=index[key(name)]
             struct.pack_into('<I3f',header,68+j*32+16,3,1.,0.,0.)
+    # Store canonical RAGE coordinates, never a reversed body basis. The
+    # native live-facing correction can otherwise undo the header rotation.
+    turn=R.from_quat([0,0,1,0])
+    for name,r in result.items():
+        result[name]=turn*r if name.startswith(('L_','R_')) else turn*r*turn.inv()
     return {key(k):v.as_quat() for k,v in result.items()}

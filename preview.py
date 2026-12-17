@@ -25,6 +25,9 @@ def axis(name,k=0):
     j=keys[key(name)]
     rot=Rotation.from_quat(frames[:,3+4*j:7+4*j])
     mode=struct.unpack_from('<I',raw,68+j*32+16)[0]&3
+    if struct.unpack_from('<f',raw,32)[0]>0:
+        turn=Rotation.from_quat([0,0,1,0])
+        rot=turn.inv()*rot if mode==3 else turn.inv()*rot*turn
     if mode==0 and k==0:
         if name.startswith(('Spine','Neck')): return rot.apply([0,0,1])
         if name.endswith(('Thigh','Calf')): return rot.apply([0,0,-1])
@@ -43,6 +46,7 @@ def limb(p,q,r,c):
 def ball(p,r,c):
     add(p,np.tile([0,0,r],(n,1)),r,c)
 root=frames[:,:3].copy()
+if struct.unpack_from('<f',raw,32)[0]>0: root[:,:2]*=-1
 up=axis('Spine_Root')
 shoulder=root+.49*up
 neck=axis('Neck0')

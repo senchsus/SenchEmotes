@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: |
-          gh release download v0.2.6 -p SenchEmotes-3D.zip -p SHA256SUMS.txt
+          gh release download v0.2.7 -p SenchEmotes-3D.zip -p SHA256SUMS.txt
           grep SenchEmotes-3D.zip SHA256SUMS.txt | sha256sum -c
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg libegl1 libgl1-mesa-dri fonts-dejavu-core
@@ -44,7 +44,7 @@ jobs:
           pattern: preview-*
           merge-multiple: true
       - run: |
-          gh release upload v0.2.6 *.mp4 --repo "$GITHUB_REPOSITORY"
-          gh release view v0.2.6 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          gh release upload v0.2.7 *.mp4 --repo "$GITHUB_REPOSITORY"
+          gh release view v0.2.7 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
         env:
           GH_TOKEN: ${{ github.token }}

@@ -114,6 +114,7 @@ def clip(i):
         print('slot',i,'root range',np.ptp(z),'foot lift',lift.max(),'peak frame',lift.argmax(),'leg excursions',np.ptp(feet,axis=1))
         assert np.ptp(z)>.01 and np.min(np.ptp(feet,axis=1))>.01
         if i==2: assert np.sum(np.argmin(contacts,axis=0)>=2)>30
+    out[:,:2]*=-1  # camera XY -> RAGE XY
     ids=np.linspace(0,len(p)-1,n).round().astype(int)
     matched=0
     for j in range(count):
