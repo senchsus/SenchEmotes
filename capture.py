@@ -23,14 +23,18 @@ for src in sorted(Path("motion").glob("*.mp4")):
                 if not result.pose_world_landmarks: return None
                 return np.array([[p.x,p.z,-p.y,p.visibility] for p in result.pose_world_landmarks.landmark])
             pts=points(r)
-            if src.stem=='1':
-                screen.append([[p.x*rgb.shape[1],-p.y*rgb.shape[0]] for p in r.pose_landmarks.landmark] if r.pose_landmarks else np.full((33,2),np.nan))
+            screen.append([[p.x*rgb.shape[1],-p.y*rgb.shape[0]] for p in r.pose_landmarks.landmark] if r.pose_landmarks else np.full((33,2),np.nan))
             if pts is None:
                 for k in (2,1,3,0):
-                    test=points(retry.process(np.ascontiguousarray(np.rot90(rgb,k))))
+                    rot=retry.process(np.ascontiguousarray(np.rot90(rgb,k)))
+                    test=points(rot)
                     if test is None: continue
                     for _ in range(k):
                         test[:,[0,2]]=test[:,[2,0]]*[1,-1]
+                    uv=np.array([[p.x,p.y] for p in rot.pose_landmarks.landmark])
+                    for _ in range(k):
+                        uv=np.column_stack([1-uv[:,1],uv[:,0]])
+                    screen[-1]=uv*[rgb.shape[1],-rgb.shape[0]]
                     pts=test
                     rescued.append(len(frames))
                     break

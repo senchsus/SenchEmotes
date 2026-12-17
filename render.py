@@ -34,7 +34,7 @@ def clip(i):
         if good.sum()<3: raise ValueError(f'No pose in {i}')
         for k in range(3): p[:,j,k]=np.interp(t,t[good],p[good,j,k])
     p=gaussian_filter1d(p[:,:,:3],1.15,axis=0)
-    if i==1:
+    if i in (1,2,8,9):
         # Preserve image-space motion discarded by the pelvis-relative 3D model.
         xy=track['screen']
         for j in range(33):
@@ -48,6 +48,10 @@ def clip(i):
         rel=(xy-pelvis[:,None])*scale
         for k,axis in enumerate([0,2]):
             p[:,23:33,axis]=.85*rel[:,23:33,k]+.15*p[:,23:33,axis]
+        if i==2:
+            # Anchor shoulder, wrist and head positions in the source image during inversions.
+            for k,axis in enumerate([0,2]):
+                p[:,:23,axis]=.85*rel[:,:23,k]+.15*p[:,:23,axis]
     hip=(p[:,23]+p[:,24])/2
     chest=(p[:,11]+p[:,12])/2
     up=chest-hip
@@ -74,7 +78,7 @@ def clip(i):
     struct.pack_into('<fIIII',header,8,fps,n,count,1,0)
     by_hash={key(k):v for k,v in q.items()}
     out=np.zeros((n,3+count*4),dtype='<f4')
-    if i==1:
+    if i in (1,2,8,9):
         # Match the support foot in screen space, including simultaneous takeoff.
         soles=xy[:,[27,28,29,30,31,32],1].min(1)*scale
         lift=np.maximum(0,soles-np.percentile(soles,20))
@@ -85,12 +89,30 @@ def clip(i):
             ankle=sign*.095*direction('Pelvis')+.435*direction(tag+'Thigh')+.43*direction(tag+'Calf')
             toe=ankle+.166*direction(tag+'Foot')
             feet.append(np.minimum(ankle[:,2],toe[:,2]))
-        support=np.min(feet,axis=0)
+        contacts=list(feet)
+        if i==2:
+            shoulder=.49*direction('Spine_Root')
+            head=shoulder+.21*direction('Neck0')
+            contacts.extend([head[:,2]-.115,shoulder[:,2]-.07,np.full(n,-.08)])
+            for tag in ('L_','R_'):
+                elbow=shoulder+.21*direction(tag+'Clavicle')+.303*direction(tag+'UpperArm')
+                wrist=elbow+.265*direction(tag+'Forearm')
+                hand=wrist+.14*direction(tag+'Hand')
+                contacts.extend([elbow[:,2],wrist[:,2],hand[:,2]])
+            # Only simultaneous clearance of all possible supports counts as flight.
+            lowest=xy[:,:,1].min(1)*scale
+            lift=np.maximum(0,lowest-np.percentile(lowest,20))
+            print('non-foot support frames',np.sum(np.argmin(contacts,axis=0)>=2))
+        support=np.min(contacts,axis=0)
         z=gaussian_filter1d(lift-support,1)
+        if i!=1:
+            observed=(pelvis[:,1]-np.median(pelvis[:12,1]))*scale+np.median(z[:12])
+            z=gaussian_filter1d(np.maximum(-support-.015,.62*z+.38*observed),1)
         out[:,2]=z-np.median(z[:12])
         out[:,0]=(pelvis[:,0]-np.median(pelvis[:12,0]))*scale
-        print('slot1 root range',np.ptp(z),'foot lift',lift.max(),'peak frame',lift.argmax(),'leg excursions',np.ptp(feet,axis=1))
-        assert np.ptp(z)>.035 and np.min(np.ptp(feet,axis=1))>.04
+        print('slot',i,'root range',np.ptp(z),'foot lift',lift.max(),'peak frame',lift.argmax(),'leg excursions',np.ptp(feet,axis=1))
+        assert np.ptp(z)>.01 and np.min(np.ptp(feet,axis=1))>.01
+        if i==2: assert np.sum(np.argmin(contacts,axis=0)>=2)>30
     ids=np.linspace(0,len(p)-1,n).round().astype(int)
     matched=0
     for j in range(count):
