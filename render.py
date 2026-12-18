@@ -28,30 +28,46 @@ def clip(i):
     p=track['points']
     fps=float(track['fps'])
     t=np.arange(len(p))
+    from scipy.interpolate import PchipInterpolator
+    from scipy.ndimage import median_filter
+    xy=track['screen'].copy()
+    confidence=np.nan_to_num(p[:,:,3],nan=0.)
+    # Reject isolated spikes, preserving sustained fast motion. Use the same
+    # trusted times in image and world space, including during inversions.
+    parents={13:11,14:12,15:13,16:14,19:15,20:16,25:23,26:24,27:25,28:26,29:27,30:28,31:27,32:28}
+    score=confidence.copy()
+    for j,parent in parents.items():
+        score[:,j]=np.minimum(score[:,j],confidence[:,parent])
+    repaired=0
     for j in range(33):
-        good=np.isfinite(p[:,j,0]) & (p[:,j,3]>.3)
-        if good.sum()<3: good=np.isfinite(p[:,j,0])
-        if good.sum()<3: raise ValueError(f'No pose in {i}')
-        for k in range(3): p[:,j,k]=np.interp(t,t[good],p[good,j,k])
+        values=np.column_stack([p[:,j,:3],xy[:,j,:2]])
+        valid=np.isfinite(values).all(1)
+        if valid.sum()<3: raise ValueError(f'No pose in {i} joint {j}')
+        seed=np.column_stack([np.interp(t,t[valid],col[valid]) for col in values.T])
+        deviation=np.linalg.norm(seed[:,:3]-median_filter(seed[:,:3],size=(5,1),mode='nearest'),axis=1)
+        good=valid & (score[:,j]>(.55 if j in parents else .32)) & (deviation<.085)
+        if good.sum()<3: good=valid & (score[:,j]>.25)
+        if good.sum()<3: good=valid
+        indices=t[good]
+        estimate=PchipInterpolator(indices,values[good],axis=0)(t.clip(indices[0],indices[-1]))
+        repaired+=int((~good).sum())
+        p[:,j,:3]=estimate[:,:3]
+        xy[:,j,:2]=estimate[:,3:]
+    print('joint samples reconstructed',i,repaired,'of',len(t)*33,flush=True)
     p=gaussian_filter1d(p[:,:,:3],1.15,axis=0)
     if i in (1,2,8,9):
-        # Preserve image-space motion discarded by the pelvis-relative 3D model.
-        xy=track['screen']
-        for j in range(33):
-            ok=np.isfinite(xy[:,j,0])
-            for k in range(2):
-                xy[:,j,k]=np.interp(t,t[ok],xy[ok,j,k])
+        screen_weight=.85*gaussian_filter1d(np.clip((score-.3)/.45,0.,1.),1.5,axis=0)
         xy=gaussian_filter1d(xy,1.25,axis=0)
         pelvis=xy[:,23:25].mean(1)
         torso=xy[:,11:13].mean(1)-pelvis
         scale=.49/np.percentile(np.linalg.norm(torso,axis=1),85)
         rel=(xy-pelvis[:,None])*scale
         for k,axis in enumerate([0,2]):
-            p[:,23:33,axis]=.85*rel[:,23:33,k]+.15*p[:,23:33,axis]
+            p[:,23:33,axis]=p[:,23:33,axis]+screen_weight[:,23:33]*(rel[:,23:33,k]-p[:,23:33,axis])
         if i==2:
             # Anchor shoulder, wrist and head positions in the source image during inversions.
             for k,axis in enumerate([0,2]):
-                p[:,:23,axis]=.85*rel[:,:23,k]+.15*p[:,:23,axis]
+                p[:,:23,axis]=p[:,:23,axis]+screen_weight[:,:23]*(rel[:,:23,k]-p[:,:23,axis])
     hip=(p[:,23]+p[:,24])/2
     chest=(p[:,11]+p[:,12])/2
     up=chest-hip
