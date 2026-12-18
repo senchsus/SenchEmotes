@@ -118,13 +118,17 @@ def native_chain(x,y,prior,hinges,arm):
     needed=anchored.inv().apply(y)
     phase=np.arctan2(plane[:,1]*needed[:,2]-plane[:,2]*needed[:,1],
                      plane[:,1]*needed[:,1]+plane[:,2]*needed[:,2])
-    weight=np.clip((np.sin(angles)-.08)/.46,0,1)
-    phase=np.clip(phase,-1.55 if arm else -.75,1.55 if arm else .75)*weight
-    axial=np.zeros_like(x)
-    axial[:,0]=gaussian_filter1d(phase,1.65)
-    first=smooth(anchored*R.from_rotvec(axial),20)
-    # Retain exact target direction after temporal roll filtering.
-    first=swing_to(first,x)
+    # Resolve the bend plane as a circular signal, including when a dancer
+    # rolls through +/- pi. Keep the donor roll for nearly straight joints.
+    weight=np.clip((np.sin(angles)-.035)/.26,0,1)
+    target=weight*np.exp(1j*phase)+(1-weight)
+    target=gaussian_filter1d(target.real,1.1)+1j*gaussian_filter1d(target.imag,1.1)
+    twist=np.zeros_like(x)
+    twist[:,0]=np.angle(target)
+    fitted=anchored*R.from_rotvec(twist)
+    # Smooth on SO(3), then remove only swing error. This leaves the donor's
+    # local hinge rotation intact without clamping turns in camera space.
+    first=swing_to(smooth(fitted,26),x)
     return first,second,ix
 
 def retarget(q,z):
