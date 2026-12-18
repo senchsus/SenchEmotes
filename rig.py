@@ -210,4 +210,65 @@ def retarget(q,z):
             distal=np.rad2deg(np.arccos(np.clip((direction(first*second)*y).sum(1),-1,1)))
             print(b,'distal angle p50/p95',np.percentile(distal,[50,95]),flush=True)
             assert np.isfinite(distal).all() and np.max(err)<.05 and np.median(distal)<35
+    clearance(result,body['Spine6'],body['Pelvis'])
     return result,neutral
+
+def clearance(w, chest, hip):
+    # Approximate body envelopes for two builds, in metres. Rotate chains
+    # together so that elbow, knee, wrist and finger local poses survive.
+    for side,s in [('L_',-1),('R_',1)]:
+        for arm,base in [(True,chest),(False,hip)]:
+            keys=('UpperArm','Forearm','Hand') if arm else ('Thigh','Calf','Foot')
+            a,b,c=[side+k for k in keys]
+            inv=base.inv()
+            x,y,z=[direction(inv*w[k]) for k in (a,b,c)]
+            if arm:
+                clav=direction(inv*w[side+'Clavicle'])
+                builds=[(.063,.166,.300,.259),(.051,.133,.272,.263)]
+            else:
+                builds=[(.094,0,.446,.425),(.061,0,.418,.415)]
+            offsets=[]
+            for width,length,u,v in builds:
+                start=np.array([width*s,0.,0.])+length*clav if arm else np.broadcast_to([width*s,0.,0.],x.shape)
+                elbow=u*x
+                wrist=elbow+v*y
+                offsets.append((start,np.stack([.65*elbow,elbow,elbow+.33*v*y,elbow+.67*v*y,wrist,wrist+(.095 if arm else .10)*z],1)))
+            rot=R.identity(len(x))
+            history=[]
+            for step in range(19):
+                torque=np.zeros_like(x)
+                errors=[]
+                for start,links in offsets:
+                    r=np.einsum('nij,nkj->nki',rot.as_matrix(),links)
+                    p=start[:,None,:]+r
+                    if arm:
+                        # Rounded torso with clearance for the limb radius.
+                        d=p.copy()
+                        d[:,:,2]-=np.clip(d[:,:,2],-.40,-.12)
+                        d[:,:,1]-=.025
+                        radii=np.array([.207,.182,.145])
+                        dist=np.linalg.norm(d/radii,axis=2)
+                        normal=d/radii**2
+                        normal[:,:,0]+=s*.65
+                        push=unit3(normal)*(.18*np.maximum(0,1.025-dist))[:,:,None]
+                        errors.append(dist<1)
+                    else:
+                        # Keep knees and shins on their side, permit crossed feet.
+                        gap=np.array([.047,.048,.04,.026,-.012,-.04])-s*p[:,:,0]
+                        push=np.zeros_like(p)
+                        push[:,:,0]=s*np.maximum(gap,0)
+                        errors.append(gap>.003)
+                    torque+=np.sum(np.cross(r,push)/np.maximum(.04,(r*r).sum(2,keepdims=True)),1)
+                history.append(np.any(np.concatenate(errors,1),1))
+                if step==18: break
+                delta=gaussian_filter1d(torque,.9,axis=0)*.20
+                delta*=np.minimum(1,.075/np.maximum(np.linalg.norm(delta,axis=1,keepdims=True),1e-8))
+                rot=bounded(R.from_rotvec(delta)*rot,42)
+            print(a,'envelope overlap frames',history[0].sum(),'->',history[-1].sum(),flush=True)
+            adjust=base*rot*inv
+            for k in w:
+                if k in (a,b,c) or k.startswith(side+('Finger' if arm else 'Toe')):
+                    w[k]=adjust*w[k]
+
+def unit3(x):
+    return x/np.maximum(np.linalg.norm(x,axis=2,keepdims=True),1e-9)
