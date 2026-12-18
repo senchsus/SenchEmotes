@@ -1,4 +1,4 @@
-name: Motion
+name: Motion • 0.3.1 test
 on:
   push:
     paths-ignore: ['preview.py', '.github/workflows/preview.yml', '.github/workflows/motion.yml']
@@ -27,19 +27,21 @@ jobs:
         run: |
           curl -fLsS --retry 3 https://github.com/skicarver522/VI-Emotes/releases/download/v1.2/VI-Emotes-v1.2.zip -o base.zip
           OPENBLAS_NUM_THREADS=1 python render.py base.zip
-      - name: Check VI Emotes live facing against 0.2.6
+      - name: Check VI Emotes live facing against Billy Bounce
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           curl -fsSL --retry 3 https://raw.githubusercontent.com/skicarver522/VI-Emotes/v1.2/poseplug/src/pose_core.hpp -o pose_core.hpp
           g++ -std=c++20 -O2 test_facing.cpp -o check-facing
-          gh release download v0.2.6 -p SenchEmotes-3D.zip -D old
+          unzip -p base.zip scripts/vi_emotes/poses/billybounce.vian > donor.vian
           for i in 1 2 8 9; do
             path="scripts/vi_emotes/poses/sench$i.vian"
-            unzip -p old/SenchEmotes-3D.zip "$path" > old.vian
             unzip -p SenchEmotes-3D.zip "$path" > current.vian
-            ./check-facing old.vian old
-            ./check-facing current.vian new
+            for rig in standard narrow; do
+              echo "slot $i test skeleton $rig"
+              ./check-facing donor.vian new "$rig"
+              ./check-facing current.vian new "$rig"
+            done
           done
       - uses: actions/upload-artifact@v4
         if: hashFiles('SenchEmotes-3D.zip') != ''
@@ -91,29 +93,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         with:
-          name: installer
+          name: SenchEmotes-0.3.1-test
           path: |
             SenchEmotes-Setup.exe
             SenchEmotes-3D.zip
             SHA256SUMS.txt
-  publish:
-    needs: [installer, compare]
-    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release 0.3.0')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: installer
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: compare-*
-          merge-multiple: true
-      - run: |
-          sha256sum -c SHA256SUMS.txt
-          gh api --method POST repos/$GITHUB_REPOSITORY/git/refs -f ref=refs/tags/v0.3.0 -f sha="$GITHUB_SHA"
-          gh release create v0.3.0 Compare-*.mp4 SenchEmotes-Setup.exe SenchEmotes-3D.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --title "SenchEmotes 0.3.0" --notes "Свои танцы 01, 02, 08 и 09 собраны через скелет и конвертер VI Emotes. Закройте игру и выберите папку с vodka.exe. Мастер сохраняет VISE 0.6.2+ или предлагает обновление, устанавливает движок, VI Emotes 1.2 и колесо на B. Для GTA VI 1.0.2.1 и VODKA 0.7.6+. Слоты 1, 2, 8, 9 восстановлены по видео. В игре не проверено. EXE без цифровой подписи."
-          gh release view v0.3.0 --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, .assets[].name'
-        env:
-          GH_TOKEN: ${{ github.token }}

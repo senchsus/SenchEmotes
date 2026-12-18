@@ -78,7 +78,57 @@ def path(ref,target,upper,lower):
     for row in reversed(back): seq.append(row[seq[-1]])
     return ix[np.arange(len(ix)),seq[::-1]]
 
+def donor_rotations(raw):
+    version,rate,total,count=struct.unpack_from('<IfII',raw,4)
+    assert version==3 and count==len(V.BONES)
+    a=np.frombuffer(raw,'<f4',offset=68+32*count).reshape(total,3+count*4)
+    w={}
+    for j,(bone,_,_) in enumerate(V.BONES):
+        tag,alt,parent,child,flags=struct.unpack_from('<IIiiI',raw,68+32*j)
+        assert tag==V.joaat(bone) and parent==V.entry_parent(bone) and flags&3==3
+        w[bone[5:]]=R.from_quat(a[:,3+4*j:7+4*j])
+    print("Billy Bounce donor:",total,"frames",rate,"fps",count,"bones")
+    return w
+
+def swing_to(r,target):
+    # Transport the existing twist to a measured direction, including upside-down poses.
+    goal=r.inv().apply(target)
+    v=np.cross([1.,0.,0.],goal)
+    length=np.linalg.norm(v,axis=1)
+    rv=unit(v)*np.arctan2(length,goal[:,0])[:,None]
+    rv[(length<1e-8)&(goal[:,0]<0)]=[0.,0.,np.pi]
+    return r*R.from_rotvec(rv)
+
+def native_chain(x,y,prior,hinges,arm):
+    # The donor defines the hinge plane and the roll at each bend angle.
+    # Fit the missing degrees of freedom to this video's two segment vectors.
+    angles=np.arccos(np.clip((x*y).sum(1),-1,1))
+    angles=gaussian_filter1d(np.minimum(angles,np.deg2rad(148 if arm else 145)),1.0)
+    donor_dir=direction(hinges)
+    donor_bend=np.arccos(np.clip(donor_dir[:,0],-1,1))
+    order=np.argsort(donor_bend)
+    ix=order[np.abs(donor_bend[order][None,:]-angles[:,None]).argmin(1)]
+    # Average nearby donor samples to avoid snapping between phases.
+    source=smooth(hinges[ix],12)
+    d=direction(source)
+    plane=unit(np.column_stack([np.zeros(len(x)),d[:,1:]]))
+    hinge_dir=np.column_stack([np.cos(angles),np.zeros((len(x),2))])+np.sin(angles)[:,None]*plane
+    second=swing_to(source,unit(hinge_dir))
+    anchored=swing_to(prior,x)
+    needed=anchored.inv().apply(y)
+    phase=np.arctan2(plane[:,1]*needed[:,2]-plane[:,2]*needed[:,1],
+                     plane[:,1]*needed[:,1]+plane[:,2]*needed[:,2])
+    weight=np.clip((np.sin(angles)-.08)/.46,0,1)
+    phase=np.clip(phase,-1.55 if arm else -.75,1.55 if arm else .75)*weight
+    axial=np.zeros_like(x)
+    axial[:,0]=gaussian_filter1d(phase,1.65)
+    first=smooth(anchored*R.from_rotvec(axial),20)
+    # Retain exact target direction after temporal roll filtering.
+    first=swing_to(first,x)
+    return first,second,ix
+
 def retarget(q,z):
+    donor=donor_rotations(z.read("scripts/vi_emotes/poses/billybounce.vian"))
     w,neutral,frame,hip=calibrate(z)
     turn=R.from_quat([0,0,1,0])
     def axis(k): return direction(R.from_quat(q[k]))
@@ -133,9 +183,12 @@ def retarget(q,z):
             ix=path(ref,target,ra,rb)
             # Swing the entire limb toward the tracked target, keeping native
             # roll and local hinge axes from the matched RAGE poses.
-            first=smooth(aim(ra[ix],[1,0,0],x,32),14)
-            second=smooth(rb[ix],13)
-            end=smooth(rc[ix],10)
+            native_bend=donor[a].inv()*donor[b]
+            first,second,phase=native_chain(x,y,smooth(ra[ix],16),native_bend,is_arm)
+            native_end=donor[b].inv()*donor[c]
+            end=smooth(native_end[phase],9)
+            # Wrist/ankle swing is bounded relative to the original clip.
+            end=aim(end,[1,0,0],(first*second).inv().apply(tip),24 if is_arm else 32)
             result[a]=base*first
             result[b]=result[a]*second
             result[c]=result[b]*end
@@ -144,11 +197,13 @@ def retarget(q,z):
                 result[k]=base*smooth((reference.inv()*w[k])[ix],6)
                 for name in w:
                     if name.startswith(tag+'Finger'):
-                        result[name]=result[c]*(w[c].inv()*w[name]).mean()
+                        result[name]=result[c]*(donor[c].inv()*donor[name]).mean()
             else:
                 k=tag+'Toe0'
-                result[k]=result[c]*(w[c].inv()*w[k]).mean()
+                result[k]=result[c]*(donor[c].inv()*donor[k]).mean()
             err=np.rad2deg(np.arccos(np.clip((direction(first)*x).sum(1),-1,1)))
             print(a,'median angle error',round(np.median(err),2),'p95',round(np.percentile(err,95),2),flush=True)
-            assert np.isfinite(err).all() and np.median(err)<30
+            distal=np.rad2deg(np.arccos(np.clip((direction(first*second)*y).sum(1),-1,1)))
+            print(b,'distal angle p50/p95',np.percentile(distal,[50,95]),flush=True)
+            assert np.isfinite(distal).all() and np.max(err)<.05 and np.median(distal)<35
     return result,neutral

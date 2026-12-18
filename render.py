@@ -131,8 +131,17 @@ def clip(i):
     dest=Path(f'sench{i}.vian')
     V.FPS=float(fps)
     V.write_vian(dest,frames,0)
-    data=dest.read_bytes()
-    assert data[32:68+32*count]==raw[32:68+32*count]
+    encoded=dest.read_bytes()
+    # Transplant only timing and per-frame payload into the exact Billy Bounce template.
+    start=68+32*count
+    assert encoded[32:start]==raw[32:start]
+    data=bytearray(raw[:start])
+    struct.pack_into('<fI',data,8,float(fps),n)
+    struct.pack_into('<II',data,20,1,0)
+    data.extend(encoded[start:])
+    assert data[:8]==raw[:8] and data[16:20]==raw[16:20] and data[28:start]==raw[28:start]
+    assert len(data)==start+n*(12+16*count)
+    print('Billy Bounce table identical',i,start-68,'bytes',flush=True)
     poses=np.frombuffer(data,'<f4',offset=68+32*count).reshape(n,-1)[:,3:].reshape(n,count,4)
     assert np.isfinite(poses).all() and np.allclose(np.linalg.norm(poses,axis=2),1,atol=.0001)
     for j,(name,_,_) in enumerate(V.BONES):
